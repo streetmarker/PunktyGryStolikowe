@@ -1,11 +1,9 @@
 package com.example.punktygrystolikowe
 
-import android.content.Context
-import com.google.gson.Gson
-import java.io.File
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,11 +21,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.runtime.*
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -54,11 +56,14 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.text.KeyboardOptions
+import android.content.Context
 import android.media.MediaPlayer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -159,48 +164,11 @@ data class GameSnapshot(
     val historySize: Int,
     val actionDescription: String   // np. "Jan: +15 pkt" lub "Brak ruchu Ania: −5 pkt"
 )
-data class GameState(
-    val playerNames: List<String>,
-    val points: Map<String, Int>,
-    val round: Int,
-    val currentPlayerIndex: Int
-)
-
-object GameStateManager {
-
-    private const val FILE_NAME = "currentGame.json"
-    private val gson = Gson()
-
-    fun save(context: Context, state: GameState) {
-        try {
-            val file = File(context.filesDir, FILE_NAME)
-            val json = gson.toJson(state)
-            file.writeText(json)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    fun load(context: Context): GameState? {
-        return try {
-            val file = File(context.filesDir, FILE_NAME)
-            if (!file.exists()) return null
-            val json = file.readText()
-            gson.fromJson(json, GameState::class.java)
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    fun clear(context: Context) {
-        val file = File(context.filesDir, FILE_NAME)
-        if (file.exists()) file.delete()
-    }
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContent {
             GameApp()
         }
@@ -228,15 +196,7 @@ fun GameApp() {
         pointKeys = map.keys.toList()
         pointVals = map.values.toList()
     }
-    val savedGame = GameStateManager.load(context)
 
-    LaunchedEffect(Unit) {
-        savedGame?.let {
-            playerNames = it.playerNames
-            setPoints(it.points)
-            currentScreen = "game"
-        }
-    }
     // ── Globalny BackHandler — dialog wyjścia ─────────────────────────────────
     // Obsługuje przycisk systemowy „Wróć" na KAŻDYM ekranie aplikacji.
     // Home / Recent apps / przełączenie apki → Android sam wstrzymuje apkę
@@ -977,6 +937,302 @@ fun StartScreen(onPlayersConfirmed: (List<String>) -> Unit) {
     }
 }
 
+// ── Ustawienia aplikacji (SharedPreferences) ──────────────────────────────────
+object AppSettings {
+    private const val PREFS = "triominos_settings"
+    private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun useTiles(c: Context): Boolean = prefs(c).getBoolean("tiles_view", true)
+    fun setUseTiles(c: Context, v: Boolean) { prefs(c).edit().putBoolean("tiles_view", v).apply() }
+
+    fun customKeyboard(c: Context): Boolean = prefs(c).getBoolean("custom_keyboard", true)
+    fun setCustomKeyboard(c: Context, v: Boolean) { prefs(c).edit().putBoolean("custom_keyboard", v).apply() }
+
+    fun keyboardSize(c: Context): Int = prefs(c).getInt("keyboard_size", 1).coerceIn(0, 2)
+    fun setKeyboardSize(c: Context, v: Int) { prefs(c).edit().putInt("keyboard_size", v.coerceIn(0, 2)).apply() }
+}
+
+// ── Punktacja w kafelkach: max 3 w rzędzie, kolejne w następnych rzędach ───────
+@Composable
+fun ScoreTiles(playerNames: List<String>, points: Map<String, Int>, activePlayer: String) {
+    val sorted = playerNames.sortedByDescending { points[it] ?: 0 }
+    val maxPts = points.values.maxOrNull() ?: 0
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        backgroundColor = Color(0x22FFFFFF),
+        elevation = 0.dp
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "Aktualne punkty",
+                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = Color(0xFF7B6FD8), letterSpacing = 3.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sorted.chunked(3).forEach { rowPlayers ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowPlayers.forEach { player ->
+                            val pts = points[player] ?: 0
+                            ScoreTile(
+                                name = player,
+                                pts = pts,
+                                isLeader = maxPts > 0 && pts == maxPts,
+                                isActive = player == activePlayer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        // puste sloty — kafelki w ostatnim rzędzie zachowują tę samą szerokość
+                        repeat(3 - rowPlayers.size) { Spacer(modifier = Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScoreTile(name: String, pts: Int, isLeader: Boolean, isActive: Boolean, modifier: Modifier) {
+    val bg = when {
+        isLeader -> Color(0x33FFBE0B)
+        isActive -> Color(0x33FFFFFF)
+        else     -> Color(0x1AFFFFFF)
+    }
+    val accent = if (isLeader) Color(0xFFFFBE0B) else Color.White
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(2.dp, if (isActive) Color(0xFF3A86FF) else Color.Transparent, RoundedCornerShape(14.dp))
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = (if (isLeader) "👑 " else "") + name,
+            color = accent.copy(alpha = if (isLeader || isActive) 1f else 0.8f),
+            fontSize = 12.sp,
+            fontWeight = if (isLeader || isActive) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "$pts",
+            color = accent,
+            fontSize = 22.sp, fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+        Text(text = "pkt", color = accent.copy(alpha = 0.55f), fontSize = 10.sp)
+    }
+}
+
+// ── Klawiatura numeryczna gry (zastępuje systemową) ───────────────────────────
+@Composable
+fun GameKeypad(
+    sizeLevel: Int,
+    onSizeChange: (Int) -> Unit,
+    onDigit: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onClear: () -> Unit
+) {
+    var collapsed by rememberSaveable { mutableStateOf(false) }
+    val level   = sizeLevel.coerceIn(0, 2)
+    val keyH    = listOf(40, 48, 58)[level].dp
+    val keyFont = listOf(16, 20, 24)[level].sp
+
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(34.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "⌨  Klawiatura",
+                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = Color(0xFF7B6FD8), letterSpacing = 1.sp,
+                modifier = Modifier.weight(1f).clickable { collapsed = !collapsed }
+            )
+            if (!collapsed) {
+                KeypadSizeButton("−", enabled = level > 0) { onSizeChange(level - 1) }
+                Spacer(modifier = Modifier.width(6.dp))
+                KeypadSizeButton("+", enabled = level < 2) { onSizeChange(level + 1) }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            KeypadSizeButton(if (collapsed) "▴" else "▾", enabled = true) { collapsed = !collapsed }
+        }
+        AnimatedVisibility(visible = !collapsed) {
+            Column(
+                modifier = Modifier.padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9")).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { d ->
+                            KeypadKey(d, keyH, keyFont, Modifier.weight(1f)) { onDigit(d) }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    KeypadKey("C", keyH, keyFont, Modifier.weight(1f), Color(0x55E63946)) { onClear() }
+                    KeypadKey("0", keyH, keyFont, Modifier.weight(1f)) { onDigit("0") }
+                    KeypadKey("⌫", keyH, keyFont, Modifier.weight(1f), Color(0x447B6FD8)) { onBackspace() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeypadKey(
+    label: String, height: Dp, fontSize: TextUnit, modifier: Modifier,
+    background: Color = Color(0x33FFFFFF), onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(height)
+            .clip(RoundedCornerShape(12.dp))
+            .background(background)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text = label, color = Color.White, fontSize = fontSize, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun KeypadSizeButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(Color(0x33FFFFFF))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = if (enabled) 1f else 0.3f),
+            fontSize = 16.sp, fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+// ── Dialog ustawień (ten sam styl co historia) ────────────────────────────────
+@Composable
+fun SettingsDialog(
+    useTiles: Boolean, onUseTilesChange: (Boolean) -> Unit,
+    customKeyboard: Boolean, onCustomKeyboardChange: (Boolean) -> Unit,
+    keyboardSize: Int, onKeyboardSizeChange: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Brush.verticalGradient(
+                    colors = listOf(Color(0xFF0D0D2B), Color(0xFF1A1A4E), Color(0xFF2D1B69))
+                ))
+        ) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "⚙  Ustawienia",
+                        fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Text("✕", color = Color(0xFF7B6FD8), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+
+                SettingsSectionTitle("Widok punktacji")
+                SettingsOptionCard("▦  Kafelki", "Gracze w siatce po 3 w rzędzie — mieści się nad klawiaturą",
+                    selected = useTiles) { onUseTilesChange(true) }
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsOptionCard("☰  Lista", "Klasyczna tabela, jeden gracz w wierszu",
+                    selected = !useTiles) { onUseTilesChange(false) }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                SettingsSectionTitle("Wprowadzanie punktów")
+                SettingsOptionCard("🔢  Klawiatura gry", "Własna klawiatura numeryczna, zmienia rozmiar",
+                    selected = customKeyboard) { onCustomKeyboardChange(true) }
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsOptionCard("⌨  Klawiatura systemowa", "Standardowa klawiatura telefonu",
+                    selected = !customKeyboard) { onCustomKeyboardChange(false) }
+
+                if (customKeyboard) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text("Rozmiar klawiatury", fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Mała", "Średnia", "Duża").forEachIndexed { i, label ->
+                            val sel = keyboardSize == i
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) Color(0x557209B7) else Color(0x1AFFFFFF))
+                                    .border(1.5.dp, if (sel) Color(0xFF9D4EDD) else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .clickable { onKeyboardSizeChange(i) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, color = Color.White, fontSize = 14.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF7209B7))
+                ) { Text("Gotowe", color = Color.White, fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(text: String) {
+    Text(
+        text = text.uppercase(),
+        fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        color = Color(0xFF7B6FD8), letterSpacing = 3.sp,
+        modifier = Modifier.padding(bottom = 8.dp)
+    )
+}
+
+@Composable
+private fun SettingsOptionCard(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) Color(0x447209B7) else Color(0x1AFFFFFF))
+            .border(1.5.dp, if (selected) Color(0xFF9D4EDD) else Color.Transparent, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+        }
+        if (selected) Text("✓", color = Color(0xFF06D6A0), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
 @Composable
 fun MainGameScreen(
     playerNames: List<String>,
@@ -1003,7 +1259,6 @@ fun GameScreen(
     onRestorePoints: (Map<String, Int>) -> Unit,
     onShowWinner: (rounds: Int) -> Unit
 ) {
-    val context = LocalContext.current
     var currentPlayerIndex by rememberSaveable { mutableIntStateOf(0) }
     var score              by rememberSaveable { mutableStateOf("") }
     var round              by rememberSaveable { mutableIntStateOf(1) }
@@ -1028,6 +1283,13 @@ fun GameScreen(
     val scope        = rememberCoroutineScope()
     val coroutineScope = rememberCoroutineScope()
     val resetFlow    = remember { MutableSharedFlow<Unit>() }
+
+    // ── Ustawienia (zapamiętywane na stałe) ────────────────────────────────────
+    val context = LocalContext.current
+    var useTiles       by remember { mutableStateOf(AppSettings.useTiles(context)) }
+    var customKeyboard by remember { mutableStateOf(AppSettings.customKeyboard(context)) }
+    var keyboardSize   by remember { mutableIntStateOf(AppSettings.keyboardSize(context)) }
+    var showSettings   by rememberSaveable { mutableStateOf(false) }
 
     // Auto-ukryj komunikat cofnięcia po 2.5s
     LaunchedEffect(undoMessage) {
@@ -1070,14 +1332,6 @@ fun GameScreen(
     val maxPoints = points.values.maxOrNull() ?: 0
     val playerWithMaxPoints = points.filter { it.value == maxPoints }.keys.firstOrNull()
 
-    LaunchedEffect(points, round, currentPlayerIndex) {
-        if (playerNames.isNotEmpty()) {
-            GameStateManager.save(
-                context,
-                GameState(playerNames, points, round, currentPlayerIndex)
-            )
-        }
-    }
     fun nextRound() {
         currentPlayerIndex = (currentPlayerIndex + 1) % playerNames.size
         if (currentPlayerIndex == 0) round += 1
@@ -1130,361 +1384,432 @@ fun GameScreen(
         }
     ) {
         Box(modifier = Modifier.fillMaxSize().background(gradientBg)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // ── Header: runda + timer + cofnij ─────────────────────────────
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    backgroundColor = Color(0x33FFFFFF),
-                    elevation = 0.dp
+            Column(modifier = Modifier.fillMaxSize().imePadding()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Runda
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("🎯", fontSize = 18.sp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Runda $round",
-                                fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White
-                            )
-                        }
-                        // Timer
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0x22FFFFFF))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text("⏱ ", fontSize = 13.sp)
-                            TimerWithReset(resetFlow)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        // ── Przycisk COFNIJ ────────────────────────────────────
-                        Button(
-                            onClick = {
-                                val s = undoStack.removeLastOrNull()
-                                if (s != null) restoreSnapshot(s)
-                            },
-                            enabled = undoStack.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(
-                                backgroundColor = Color(0xFFFF6B6B),
-                                disabledBackgroundColor = Color(0x33FFFFFF)
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            elevation = ButtonDefaults.elevation(0.dp)
-                        ) {
-                            Text(
-                                text = "↩ Cofnij",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (undoStack.isNotEmpty()) Color.White
-                                else Color.White.copy(alpha = 0.35f)
-                            )
-                        }
-                    }
-                }
-
-                // ── Baner sukcesu cofnięcia ────────────────────────────────────
-                AnimatedVisibility(
-                    visible = undoMessage != null,
-                    enter = fadeIn(tween(200)) + slideInVertically(initialOffsetY = { -it }),
-                ) {
+                    // ── Header: runda + timer + cofnij ─────────────────────────────
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        backgroundColor = Color(0xFF06D6A0),
+                        shape = RoundedCornerShape(16.dp),
+                        backgroundColor = Color(0x33FFFFFF),
                         elevation = 0.dp
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = undoMessage ?: "",
-                                color = Color(0xFF0D0D2B),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
+                            // Runda
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("🎯", fontSize = 18.sp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Runda $round",
+                                    fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White
+                                )
+                            }
+                            // Timer
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0x22FFFFFF))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("⏱ ", fontSize = 13.sp)
+                                TimerWithReset(resetFlow)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            // ── Przycisk COFNIJ ────────────────────────────────────
+                            Button(
+                                onClick = {
+                                    val s = undoStack.removeLastOrNull()
+                                    if (s != null) restoreSnapshot(s)
+                                },
+                                enabled = undoStack.isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = Color(0xFFFF6B6B),
+                                    disabledBackgroundColor = Color(0x33FFFFFF)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                elevation = ButtonDefaults.elevation(0.dp)
+                            ) {
+                                Text(
+                                    text = "↩ Cofnij",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (undoStack.isNotEmpty()) Color.White
+                                    else Color.White.copy(alpha = 0.35f)
+                                )
+                            }
                         }
                     }
-                }
 
-                // ── Aktywny gracz ──────────────────────────────────────────────
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    backgroundColor = Color(0x44FFFFFF),
-                    elevation = 0.dp
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    // ── Baner sukcesu cofnięcia ────────────────────────────────────
+                    AnimatedVisibility(
+                        visible = undoMessage != null,
+                        enter = fadeIn(tween(200)) + slideInVertically(initialOffsetY = { -it }),
                     ) {
-                        Text(
-                            text = "Teraz gra",
-                            fontSize = 12.sp, color = Color(0xFF7B6FD8),
-                            fontWeight = FontWeight.Bold, letterSpacing = 3.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = playerNames[currentPlayerIndex],
-                            fontSize = 28.sp, fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFFBE0B)
-                        )
-                        if (minusPointsCounter > 0) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Brak ruchu: ${"✕ ".repeat(minusPointsCounter).trim()}",
-                                fontSize = 13.sp, color = Color(0xFFFF6B6B),
-                                fontWeight = FontWeight.Bold
-                            )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            backgroundColor = Color(0xFF06D6A0),
+                            elevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = undoMessage ?: "",
+                                    color = Color(0xFF0D0D2B),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
                         }
                     }
-                }
 
-                // ── Wprowadzanie punktów ───────────────────────────────────────
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    backgroundColor = Color(0x22FFFFFF),
-                    elevation = 0.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Brak ruchu
-                        Button(
-                            onClick = {
-                                if (noMoveCounter > 0) {
-                                    val scoreValue = if (noMoveCounter > 1) -5 else -10
-                                    val currentPlayer = playerNames[currentPlayerIndex]
-                                    val penaltyLabel = if (scoreValue == -5) "−5" else "−10"
-                                    val advancesPlayer = (scoreValue == -10)
-
-                                    // Snapshot PRZED akcją
-                                    undoStack.addLast(
-                                        snapshot("Brak ruchu $currentPlayer: $penaltyLabel pkt")
-                                    )
-
-                                    onUpdatePoints(currentPlayer, scoreValue)
-                                    pointHistory.add(
-                                        "${pointHistory.size + 1}. $currentPlayer: $scoreValue pkt (brak ruchu)"
-                                    )
-                                    score = ""
-                                    minusPointsCounter++
-                                    noMoveCounter--
-                                    if (advancesPlayer) nextRound()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                backgroundColor = if (noMoveCounter > 0) Color(0xFFE63946) else Color(0x44FFFFFF)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(56.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp)
-                        ) {
-                            Text(
-                                text = "Brak\nruchu",
-                                color = Color.White, fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
-                            )
-                        }
-                        // Input
-                        TextField(
-                            value = score,
-                            onValueChange = { newValue ->
-                                if (newValue.isEmpty() || newValue.matches(Regex("\\d*"))) score = newValue
-                            },
-                            label = { Text("Punkty", color = Color(0xFF7B6FD8)) },
-                            keyboardOptions = KeyboardOptions.Default.copy(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                            colors = TextFieldDefaults.textFieldColors(
-                                textColor = Color.White,
-                                backgroundColor = Color(0x22FFFFFF),
-                                cursorColor = Color(0xFF7209B7),
-                                focusedIndicatorColor = Color(0xFF7209B7),
-                                unfocusedIndicatorColor = Color(0x55FFFFFF),
-                                focusedLabelColor = Color(0xFF7209B7),
-                                unfocusedLabelColor = Color(0xFF7B6FD8)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            singleLine = true
-                        )
-                        // Zatwierdź
-                        Button(
-                            onClick = {
-                                if (score.isNotEmpty()) {
-                                    val scoreValue = score.toIntOrNull() ?: 0
-                                    val currentPlayer = playerNames[currentPlayerIndex]
-
-                                    // Snapshot PRZED akcją
-                                    undoStack.addLast(
-                                        snapshot("$currentPlayer: +$scoreValue pkt")
-                                    )
-
-                                    onUpdatePoints(currentPlayer, scoreValue)
-                                    pointHistory.add(
-                                        "${pointHistory.size + 1}. $currentPlayer: +$scoreValue pkt"
-                                    )
-                                    nextRound()
-                                    coroutineScope.launch { resetFlow.emit(Unit) }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                backgroundColor = if (score.isNotEmpty()) Color(0xFF06D6A0) else Color(0x44FFFFFF),
-                                disabledBackgroundColor = Color(0x44FFFFFF)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(56.dp),
-                            enabled = score.isNotEmpty(),
-                            contentPadding = PaddingValues(horizontal = 12.dp)
-                        ) {
-                            Text(
-                                text = "OK\n✓", color = Color.White, fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-
-                // ── Podpowiedź ─────────────────────────────────────────────────
-                if (showInfoBox) {
+                    // ── Aktywny gracz ──────────────────────────────────────────────
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        backgroundColor = Color(0x44FFFFFF),
+                        elevation = 0.dp
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Teraz gra",
+                                fontSize = 12.sp, color = Color(0xFF7B6FD8),
+                                fontWeight = FontWeight.Bold, letterSpacing = 3.sp
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = playerNames[currentPlayerIndex],
+                                fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFBE0B)
+                            )
+                            if (minusPointsCounter > 0) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Brak ruchu: ${"✕ ".repeat(minusPointsCounter).trim()}",
+                                    fontSize = 13.sp, color = Color(0xFFFF6B6B),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    // ── Punktacja: kafelki lub klasyczna lista (ustawienia) ───────
+                    if (useTiles) {
+                        ScoreTiles(playerNames, points, playerNames[currentPlayerIndex])
+                    } else {
+                        // ── Tabela aktualnych punktów ──────────────────────────────────
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            backgroundColor = Color(0x22FFFFFF),
+                            elevation = 0.dp
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "Aktualne punkty",
+                                    fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF7B6FD8), letterSpacing = 3.sp,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                                val sortedByPoints = playerNames.sortedByDescending { points[it] ?: 0 }
+                                sortedByPoints.forEachIndexed { index, player ->
+                                    val isLeader = player == playerWithMaxPoints
+                                    val isActive = player == playerNames[currentPlayerIndex]
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                when {
+                                                    isLeader -> Color(0x33FFBE0B)
+                                                    isActive -> Color(0x1AFFFFFF)
+                                                    else     -> Color.Transparent
+                                                }
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isLeader) "👑" else "${index + 1}.",
+                                            fontSize = 16.sp, modifier = Modifier.width(30.dp)
+                                        )
+                                        Text(
+                                            text = player + if (isActive) " ←" else "",
+                                            color = when {
+                                                isLeader -> Color(0xFFFFBE0B)
+                                                isActive -> Color.White
+                                                else     -> Color.White.copy(alpha = 0.8f)
+                                            },
+                                            fontSize = 15.sp,
+                                            fontWeight = if (isLeader || isActive) FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${points[player] ?: 0} pkt",
+                                            color = if (isLeader) Color(0xFFFFBE0B) else Color.White.copy(alpha = 0.8f),
+                                            fontSize = 15.sp, fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    if (index < sortedByPoints.lastIndex)
+                                        Divider(
+                                            color = Color.White.copy(alpha = 0.06f),
+                                            modifier = Modifier.padding(vertical = 2.dp)
+                                        )
+                                }
+                            }
+                        }
+
+                    }
+
+                    // ── Wprowadzanie punktów ───────────────────────────────────────
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
                         backgroundColor = Color(0x22FFFFFF),
                         elevation = 0.dp
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "💡  Wpisz punkty i zatwierdź OK. " +
-                                        "\"Brak ruchu\" nalicza karę (−5 lub −10 pkt). " +
-                                        "\"↩ Cofnij\" w nagłówku cofa ostatni ruch.",
-                                color = Color.White.copy(alpha = 0.75f),
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { showInfoBox = false },
-                                modifier = Modifier.size(28.dp)
+                            // Brak ruchu
+                            Button(
+                                onClick = {
+                                    if (noMoveCounter > 0) {
+                                        val scoreValue = if (noMoveCounter > 1) -5 else -10
+                                        val currentPlayer = playerNames[currentPlayerIndex]
+                                        val penaltyLabel = if (scoreValue == -5) "−5" else "−10"
+                                        val advancesPlayer = (scoreValue == -10)
+
+                                        // Snapshot PRZED akcją
+                                        undoStack.addLast(
+                                            snapshot("Brak ruchu $currentPlayer: $penaltyLabel pkt")
+                                        )
+
+                                        onUpdatePoints(currentPlayer, scoreValue)
+                                        pointHistory.add(
+                                            "${pointHistory.size + 1}. $currentPlayer: $scoreValue pkt (brak ruchu)"
+                                        )
+                                        score = ""
+                                        minusPointsCounter++
+                                        noMoveCounter--
+                                        if (advancesPlayer) nextRound()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = if (noMoveCounter > 0) Color(0xFFE63946) else Color(0x44FFFFFF)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(56.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
                             ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_close),
-                                    contentDescription = "Zamknij",
-                                    tint = Color(0xFF7B6FD8)
+                                Text(
+                                    text = "Brak\nruchu",
+                                    color = Color.White, fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
+                                )
+                            }
+                            // Input
+                            if (customKeyboard) {
+                                // Wyświetlacz — bez systemowej klawiatury
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0x22FFFFFF))
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (score.isEmpty())
+                                        Text("Punkty", color = Color(0xFF7B6FD8), fontSize = 16.sp)
+                                    else
+                                        Text(score, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                TextField(
+                                    value = score,
+                                    onValueChange = { newValue ->
+                                        if (newValue.isEmpty() || newValue.matches(Regex("\\d*"))) score = newValue
+                                    },
+                                    label = { Text("Punkty", color = Color(0xFF7B6FD8)) },
+                                    keyboardOptions = KeyboardOptions.Default.copy(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    colors = TextFieldDefaults.textFieldColors(
+                                        textColor = Color.White,
+                                        backgroundColor = Color(0x22FFFFFF),
+                                        cursorColor = Color(0xFF7209B7),
+                                        focusedIndicatorColor = Color(0xFF7209B7),
+                                        unfocusedIndicatorColor = Color(0x55FFFFFF),
+                                        focusedLabelColor = Color(0xFF7209B7),
+                                        unfocusedLabelColor = Color(0xFF7B6FD8)
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    singleLine = true
+                                )
+                            }
+                            // Zatwierdź
+                            Button(
+                                onClick = {
+                                    if (score.isNotEmpty()) {
+                                        val scoreValue = score.toIntOrNull() ?: 0
+                                        val currentPlayer = playerNames[currentPlayerIndex]
+
+                                        // Snapshot PRZED akcją
+                                        undoStack.addLast(
+                                            snapshot("$currentPlayer: +$scoreValue pkt")
+                                        )
+
+                                        onUpdatePoints(currentPlayer, scoreValue)
+                                        pointHistory.add(
+                                            "${pointHistory.size + 1}. $currentPlayer: +$scoreValue pkt"
+                                        )
+                                        nextRound()
+                                        coroutineScope.launch { resetFlow.emit(Unit) }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    backgroundColor = if (score.isNotEmpty()) Color(0xFF06D6A0) else Color(0x44FFFFFF),
+                                    disabledBackgroundColor = Color(0x44FFFFFF)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(56.dp),
+                                enabled = score.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = "OK\n✓", color = Color.White, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
                                 )
                             }
                         }
                     }
-                }
 
-                // ── Tabela aktualnych punktów ──────────────────────────────────
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    backgroundColor = Color(0x22FFFFFF),
-                    elevation = 0.dp
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = "Aktualne punkty",
-                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                            color = Color(0xFF7B6FD8), letterSpacing = 3.sp,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                        val sortedByPoints = playerNames.sortedByDescending { points[it] ?: 0 }
-                        sortedByPoints.forEachIndexed { index, player ->
-                            val isLeader = player == playerWithMaxPoints
-                            val isActive = player == playerNames[currentPlayerIndex]
+                    // ── Podpowiedź ─────────────────────────────────────────────────
+                    if (showInfoBox) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            backgroundColor = Color(0x22FFFFFF),
+                            elevation = 0.dp
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        when {
-                                            isLeader -> Color(0x33FFBE0B)
-                                            isActive -> Color(0x1AFFFFFF)
-                                            else     -> Color.Transparent
-                                        }
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (isLeader) "👑" else "${index + 1}.",
-                                    fontSize = 16.sp, modifier = Modifier.width(30.dp)
-                                )
-                                Text(
-                                    text = player + if (isActive) " ←" else "",
-                                    color = when {
-                                        isLeader -> Color(0xFFFFBE0B)
-                                        isActive -> Color.White
-                                        else     -> Color.White.copy(alpha = 0.8f)
-                                    },
-                                    fontSize = 15.sp,
-                                    fontWeight = if (isLeader || isActive) FontWeight.Bold else FontWeight.Normal,
+                                    text = "💡  Wpisz punkty i zatwierdź OK. " +
+                                            "\"Brak ruchu\" nalicza karę (−5 lub −10 pkt). " +
+                                            "\"↩ Cofnij\" w nagłówku cofa ostatni ruch.",
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontSize = 13.sp,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = "${points[player] ?: 0} pkt",
-                                    color = if (isLeader) Color(0xFFFFBE0B) else Color.White.copy(alpha = 0.8f),
-                                    fontSize = 15.sp, fontWeight = FontWeight.Bold
-                                )
+                                IconButton(
+                                    onClick = { showInfoBox = false },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_close),
+                                        contentDescription = "Zamknij",
+                                        tint = Color(0xFF7B6FD8)
+                                    )
+                                }
                             }
-                            if (index < sortedByPoints.lastIndex)
-                                Divider(
-                                    color = Color.White.copy(alpha = 0.06f),
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                )
+                        }
+                    }
+
+                } // koniec przewijanej zawartości
+
+                // ── Dock: klawiatura gry + dolny pasek ────────────────────────────
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .background(Color(0xFF14143A))
+                ) {
+                    if (customKeyboard) {
+                        GameKeypad(
+                            sizeLevel = keyboardSize,
+                            onSizeChange = { keyboardSize = it; AppSettings.setKeyboardSize(context, it) },
+                            onDigit = { d ->
+                                if (score.length < 4) score = if (score == "0") d else score + d
+                            },
+                            onBackspace = { score = score.dropLast(1) },
+                            onClear = { score = "" }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { scope.launch { drawerState.open() } },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0x447B6FD8))
+                        ) {
+                            Text("📜 Historia", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        Button(
+                            onClick = { onShowWinner(round) },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF7209B7)),
+                            elevation = ButtonDefaults.elevation(6.dp)
+                        ) {
+                            Text("🏁 Zakończ", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                        // ── Ustawienia — dolny prawy róg ──────────────────────────
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x447B6FD8))
+                                .clickable { showSettings = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("⚙", fontSize = 22.sp, color = Color.White)
                         }
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.weight(1f))
-
-                // ── Przyciski dolne ────────────────────────────────────────────
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { scope.launch { drawerState.open() } },
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(backgroundColor = Color(0x447B6FD8))
-                    ) {
-                        Text("📜 Historia", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
-                    Button(
-                        onClick = { onShowWinner(round) },
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF7209B7)),
-                        elevation = ButtonDefaults.elevation(6.dp)
-                    ) {
-                        Text("🏁 Zakończ", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
-                }
+            // ── Dialog ustawień ────────────────────────────────────────────────
+            if (showSettings) {
+                SettingsDialog(
+                    useTiles = useTiles,
+                    onUseTilesChange = { useTiles = it; AppSettings.setUseTiles(context, it) },
+                    customKeyboard = customKeyboard,
+                    onCustomKeyboardChange = { customKeyboard = it; AppSettings.setCustomKeyboard(context, it) },
+                    keyboardSize = keyboardSize,
+                    onKeyboardSizeChange = { keyboardSize = it; AppSettings.setKeyboardSize(context, it) },
+                    onDismiss = { showSettings = false }
+                )
             }
 
             // ── Dialog max minus ───────────────────────────────────────────────
