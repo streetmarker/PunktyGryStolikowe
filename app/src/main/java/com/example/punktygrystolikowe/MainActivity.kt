@@ -1340,6 +1340,17 @@ fun GameScreen(
         score = ""
     }
 
+    // Zatwierdzenie punktów — używane przez przycisk OK oraz skrót "0"
+    fun confirmScore(scoreValue: Int) {
+        val currentPlayer = playerNames[currentPlayerIndex]
+        // Snapshot PRZED akcją
+        undoStack.addLast(snapshot("$currentPlayer: +$scoreValue pkt"))
+        onUpdatePoints(currentPlayer, scoreValue)
+        pointHistory.add("${pointHistory.size + 1}. $currentPlayer: +$scoreValue pkt")
+        nextRound()
+        coroutineScope.launch { resetFlow.emit(Unit) }
+    }
+
     ModalDrawer(
         drawerState = drawerState,
         drawerBackgroundColor = Color(0xFF1A1A4E),
@@ -1621,12 +1632,27 @@ fun GameScreen(
                                     backgroundColor = if (noMoveCounter > 0) Color(0xFFE63946) else Color(0x44FFFFFF)
                                 ),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(56.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp)
+                                modifier = Modifier.width(54.dp).height(56.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
                             ) {
                                 Text(
-                                    text = "Brak\nruchu",
-                                    color = Color.White, fontSize = 12.sp,
+                                    // 3 pierwsze braki ruchu = −5, czwarty = −10 (jak dotąd)
+                                    text = if (noMoveCounter > 1) "−5" else "−10",
+                                    color = Color.White, fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
+                            // Skrót: wpisz 0 i zatwierdź OK
+                            Button(
+                                onClick = { confirmScore(0) },
+                                colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF7B6FD8)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.width(54.dp).height(56.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = "0", color = Color.White, fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold, textAlign = TextAlign.Center
                                 )
                             }
@@ -1672,22 +1698,7 @@ fun GameScreen(
                             // Zatwierdź
                             Button(
                                 onClick = {
-                                    if (score.isNotEmpty()) {
-                                        val scoreValue = score.toIntOrNull() ?: 0
-                                        val currentPlayer = playerNames[currentPlayerIndex]
-
-                                        // Snapshot PRZED akcją
-                                        undoStack.addLast(
-                                            snapshot("$currentPlayer: +$scoreValue pkt")
-                                        )
-
-                                        onUpdatePoints(currentPlayer, scoreValue)
-                                        pointHistory.add(
-                                            "${pointHistory.size + 1}. $currentPlayer: +$scoreValue pkt"
-                                        )
-                                        nextRound()
-                                        coroutineScope.launch { resetFlow.emit(Unit) }
-                                    }
+                                    if (score.isNotEmpty()) confirmScore(score.toIntOrNull() ?: 0)
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     backgroundColor = if (score.isNotEmpty()) Color(0xFF06D6A0) else Color(0x44FFFFFF),
@@ -1720,7 +1731,7 @@ fun GameScreen(
                             ) {
                                 Text(
                                     text = "💡  Wpisz punkty i zatwierdź OK. " +
-                                            "\"Brak ruchu\" nalicza karę (−5 lub −10 pkt). " +
+                                            "\"−5\" nalicza karę za brak ruchu (−5, a za czwartym razem −10 pkt), \"0\" zatwierdza 0 punktów. " +
                                             "\"↩ Cofnij\" w nagłówku cofa ostatni ruch.",
                                     color = Color.White.copy(alpha = 0.75f),
                                     fontSize = 13.sp,
